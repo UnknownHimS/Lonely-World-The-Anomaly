@@ -1,0 +1,834 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>ASCII Farmhouse</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#05070a;color:#e8e2d0;font:14px "Courier New",monospace;overflow:hidden;height:100vh}
+#view{position:fixed;inset:0;line-height:1;white-space:pre;overflow:hidden;font-weight:bold}
+#hud,#cook,#prompt{position:fixed;background:#000b;padding:6px 10px;white-space:pre-line}
+#hud{top:8px;left:8px}
+#cook{top:8px;right:8px;color:#ffd58a}
+#prompt{left:50%;bottom:16px;transform:translateX(-50%);white-space:nowrap}
+#cross{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);color:#fff;font-size:22px}
+#hands{position:fixed;left:55%;bottom:0;color:#e0ac80;font-size:20px;line-height:1.1;text-shadow:0 0 4px #000}
+#panel,#pause{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);background:#14100bf2;border:2px double #b08a55;padding:16px;width:min(440px,94vw);max-height:90vh;overflow:auto}
+[hidden]{display:none!important}
+h1,h2{color:#ffd58a;font-size:18px;margin-bottom:8px}
+p,label{display:block;margin:6px 0}
+button{font:inherit;background:#3a2b18;color:#fff4d8;border:1px solid #b08a55;padding:5px 9px;margin:3px;cursor:pointer}
+button:hover,button:focus-visible{background:#6b4c25}
+input[type=number]{width:80px;font:inherit}
+#cook:empty,#prompt:empty{display:none}
+body{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+#view,#stick{touch-action:none}
+#stick{position:fixed;left:calc(18px + env(safe-area-inset-left,0px));bottom:calc(14px + env(safe-area-inset-bottom,0px));width:112px;height:112px;border-radius:50%;border:2px solid #fff8;background:#0006}
+#stick i{position:absolute;left:32px;top:32px;width:44px;height:44px;border-radius:50%;background:#fffa}
+#use,#spd,#stop{position:fixed;right:calc(14px + env(safe-area-inset-right,0px))}
+#use{bottom:calc(18px + env(safe-area-inset-bottom,0px));width:76px;height:76px;border-radius:50%}
+#spd{bottom:calc(102px + env(safe-area-inset-bottom,0px));min-width:56px}
+#stop{right:auto;left:50%;top:6px;transform:translateX(-50%)}
+#panel,#pause{z-index:2;max-height:92%}
+#panel button,#pause button{min-height:40px}
+input[type=range]{width:100%}
+#rotate{display:none;position:fixed;inset:0;z-index:5;background:#05070a;place-content:center;text-align:center;padding:24px;font-size:18px}
+@media (orientation:portrait) and (pointer:coarse){#rotate{display:grid}}
+@media (max-height:500px){#hud,#cook{font-size:10px;padding:4px 6px}#hands{font-size:14px;left:60%}#prompt{bottom:8px}}
+#story{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);z-index:4;width:min(620px,94vw);background:#000d;border:1px solid #b08a55;padding:8px 12px;text-align:center;font:16px sans-serif}
+#story b{color:#ffd58a}
+body.scene #stick,body.scene #use,body.scene #spd,body.scene #stop,body.scene #cross,body.scene #prompt,body.scene #cook{display:none}
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="hud"></div>
+<pre id="hands"></pre>
+<div id="prompt"></div>
+<div id="cook"></div>
+<div id="panel" hidden></div>
+<div id="pause">
+  <h1>ASCII Farmhouse</h1>
+  <p>Left stick moves. Swipe to look around. Tap Use to interact.</p>
+  <button data-a="resume">Resume</button>
+  <button onclick="location.href='street.html'">Go to street</button>
+  <button data-a="save">Save</button>
+  <button data-a="load">Load</button>
+  <button data-a="restart">Restart</button>
+  <label>Mouse sensitivity <input id="sens" type="range" min="1" max="6" value="3"></label>
+  <p id="msg"></p>
+</div>
+<div id="cross">+</div>
+<div id="stick"><i></i></div>
+<button id="use">Use</button><button id="spd">1x</button><button id="stop">Pause</button>
+<div id="rotate">Turn your phone sideways to play.<br>If nothing changes, turn off rotation lock.</div>
+<script>
+'use strict';
+const HERE='bedroom', ROOM='Primary bedroom', BOUNDS=[23, 1, 31, 8], WALL='#9a8c80', SPAWNS={bedroom:[24, 4.4, 0],kitchen:[13.5, 6.9, -1.57],livingroom:[14, 10.4, 1.9]}, PAGES={bedroom:'bedroom',kitchen:'kitchen',livingroom:'living room'};
+
+const $ = s => document.querySelector(s);
+const W = 36, H = 27, FOV = 1.15, KEY = 'asciiFarmhouse4';
+const ROOMS = [ // name, x1, y1, x2, y2 (traced from the floor plan)
+  ['Bedroom 2',0,0,8,8],['Shared bathroom',0,8,5,12],['Bedroom hall',5,8,8,12],['Bedroom 3',0,12,8,20],
+  ['Kitchen',8,0,17,8],['Dining room',17,0,22,8],['Living room',8,8,18,20],['Foyer',18,8,20,20],
+  ['Primary bedroom',22,0,31,8],['Walk-in closet',31,0,35,4],['Primary bathroom',31,4,35,12],
+  ['Back hall',20,8,25,12],['Laundry',25,8,31,12],['Two-car garage',20,12,35,26],['Front porch',8,20,20,24]];
+const LOCKED = ['8,10','23,12','25,10','31,6','31,2','35,13'];
+const DOORS = ['8,10','6,8','5,10','6,12','23,8','25,10','23,12','31,6','31,2','19,20','35,13'];
+const span = (x1,y1,x2,y2) => { const a=[]; for (let y=y1;y<=y2;y++) for (let x=x1;x<=x2;x++) a.push(x+','+y); return a; };
+const GAPS = [...span(17,1,17,7),...span(9,8,19,8),...span(18,9,18,19),'8,9','8,11',...span(20,9,20,11)];
+const WINDOWS = ['3,0','4,0','11,0','12,0','19,0','20,0','26,0','27,0','3,20','4,20','12,20','13,20','35,8'];
+// symbol: name, color, height
+const FURN = {
+  S:['Spice cabinet','#b5793c',.8], T:['Preparation table','#c89456',.45], O:['Stove','#aab0b8',.5],
+  K:['Sink','#8fd0e0',.5], F:['Refrigerator','#dfe6ea',.85], B:['Bed','#7d8fd0',.3], C:['Couch','#5e9a6e',.38],
+  V:['Television','#8080a0',.6], U:['Toilet','#f4f4f4',.35], R:['Clothes rack','#c86090',.7],
+  A:['Car','#c04848',.4], P:['Potted plant','#48b848',.55], N:['Table','#8a5a30',.4], H:['Chair','#a87848',.4],
+  Q:['Bath and shower','#d8f0f8',.35], c:['Counter','#d8d0c0',.45], L:['Washer and dryer','#c8ccd4',.55],
+  M:['Microwave','#d0d4d8',.6], w:['Utensil drawer','#c89456',.45], f:['Food cabinet','#a86830',.8],
+  G:['Garage door','#7a4a28',1], I:['Porch post','#6b4226',1]};
+const PLACED = {S:['9,2'], f:['9,1'], M:['9,4'], w:['9,5'], K:['11,1','12,1','4,9','32,9','32,10'], O:['9,3'], F:['9,6'],
+   T:span(12,5,14,5), H:['13,6','18,3','20,4','11,21','15,21'], N:['19,3','19,4','12,14'],
+  B:[...span(1,2,2,3),...span(1,16,2,17),...span(28,3,29,4)], C:['11,11','12,11','13,11','16,13','16,14','12,17'],
+  V:['9,13','9,14'], U:['2,9','34,5'], Q:['1,9','1,10','1,11','33,11','34,11'], R:['34,1','34,2','34,3'],
+  L:['28,9','29,9'], A:[...span(23,17,24,22),...span(30,17,31,22)], P:['23,1','18,19'],
+  G:span(22,26,33,26), I:['8,24','14,24','20,24']};
+const ING = {chicken:['Chicken','g',1000,'fridge','#f0a890'],garlic:['Garlic','cloves',12,'spice','#f4edd8'],
+  soy:['Soy sauce','ml',500,'food','#8a4a20'],vinegar:['Vinegar','ml',500,'food','#e8e0a0'],
+  bay:['Bay leaves','pcs',20,'spice','#5a9a40'],pepper:['Black pepper','g',60,'spice','#999999'],
+  oil:['Cooking oil','ml',750,'spice','#f0c830'],salt:['Salt','g',300,'spice','#ffffff'],
+  paprika:['Paprika','g',80,'spice','#e05030'],onion:['Onion','pcs',6,'spice','#c890c0']};
+
+const fresh = () => ({
+  x:14.6, y:10, a:2.2, time:17*3600, speed:1, sit:false,
+  doors:Object.fromEntries(DOORS.map(d=>[d,{open:false,locked:false}])),
+  windows:{}, lights:{'Kitchen':true,'Living room':true,'Primary bedroom':true,'Dining room':true,Foyer:true,'Back hall':true}, faucet:false, water:0, tv:0, fridge:false, fridgeT:4,
+  stock:Object.fromEntries(Object.entries(ING).map(([k,v])=>[k,v[2]])),
+  table:{}, prep:{chicken:'unprepared',garlic:'whole'}, jobs:[], indoor:25,
+  pot:{on:false,heat:5,cooking:false,placed:false,T:25,liquid:0,boiled:0,items:{},progress:0,core:25,burn:0,time:0},
+  bowl:null, open:{}, knife:'drawer', moved:[], hvac:0, leftovers:null,
+  mw:{open:false,inside:false,left:0}, wash:{clothes:0,soap:0,cycle:1,left:0,done:false}});
+let S = fresh(), grid = [], keys = {}, last = performance.now(), paused = true, target = null, sens = 3;
+
+class World {
+  static build() {
+    furnish();
+    const door=(to,a,b,c,d)=>{ bx(a,b,0,c,d,3.8,'#7a4a28','|','D',to); };
+    const win=(a,b,c,d)=>{ bx(a,b,1.9,c,d,4,'#a8d8f8','/','W',ROOM); };
+    door('livingroom',23,2,23.08,3.6); door('kitchen',23,5.4,23.08,7);
+    BOXES=BOXES.filter(q=>q[3]>BOUNDS[0]&&q[0]<BOUNDS[2]&&q[4]>BOUNDS[1]&&q[1]<BOUNDS[3]);
+    grid=[];
+  }
+  static at(x,y) { return grid[Math.floor(y)]?.[Math.floor(x)] ?? ' '; }
+  static room() { return ROOM; }
+  static solid(x,y) {
+    const [a,b,c,d]=BOUNDS;
+    return x<a||x>c||y<b||y>d||BOXES.some(q=>q[8]!=='D'&&q[2]<1.3&&q[5]>.1&&x>q[0]&&x<q[3]&&y>q[1]&&y<q[4]);
+  }
+  static daylight() {
+    const h = S.time/3600%24;
+    return Math.max(.12, Math.min(1, Math.sin((h-6)/12.5*Math.PI)*1.6));
+  }
+  static rain() { return Math.sin(S.time/5400)>.55; }
+  static wind() { return Math.round(10+8*Math.sin(S.time/2000)); }
+  static outdoor() { return 28+5*Math.sin((S.time/3600-9)/24*2*Math.PI)-(this.rain()?3:0); }
+}
+
+const HI=5, EYE=3.2;
+let pitch=-.2, BOXES=[];
+// box: x1,y1,z1,x2,y2,z2, colour, char, symbol (usable), cell
+const bx=(a,b,c,d,e,f,col,ch=' ',s='',k='')=>BOXES.push([a,b,c,d,e,f,col,ch,s,k]);
+function furnish() {
+  BOXES=[];
+  // Kitchen: steel fridge, grey shaker cabinets, marble peninsula, stools
+  bx(9,1,0,10.9,2.2,3.7,'#b4bac0',' ','F'); bx(9.15,2.2,1.5,9.85,2.24,3.5,'#c8ced4',' ','F'); bx(9.95,2.2,1.5,10.05,2.3,3.3,'#50555a','|','F');
+  bx(9.2,2.2,1.25,10.7,2.3,1.35,'#50555a','-','F'); bx(9,1,3.8,10.9,1.9,4.7,'#b8b6b0','|','F');
+  for (const [x,s] of [[11,'K'],[12,'K'],[13,'w'],[15,'f'],[16,'S']]) {
+    bx(x,1,0,x+.96,2.1,1.65,'#aaa8a2','|',s); bx(x,1,1.65,x+1,2.2,1.8,'#eee9df','~',s);
+  }
+  bx(11.3,1.3,1.8,12.7,2,1.83,'#70767c','_','K'); bx(11.95,1.15,1.8,12.08,1.3,2.5,'#d0d4d8','|','K'); bx(11.95,1.15,2.4,12.08,1.7,2.5,'#d0d4d8','-','K');
+  bx(14,1,0,15,2.1,1.75,'#8d9399','=','O'); bx(14.1,2.1,.4,14.9,2.14,1.2,'#181a1e',' ','O'); bx(14.1,1.2,1.75,14.9,2,1.82,'#202226','o','O');
+  bx(14,1,2.9,15,1.9,3.7,'#c0c4c8',' ','M'); bx(14.08,1.9,3,14.7,1.94,3.6,'#15181c',' ','M');
+  for (const [x,s] of [[13,''],[15,'f'],[16,'S']]) { bx(x,1,3,x+.96,1.7,4.6,'#c2c0ba','|',s); bx(x+.8,1.7,3.2,x+.86,1.75,3.7,'#606468','|',s); }
+  bx(11,4,0,15,4.8,1.7,'#e4e0d8',' ','T'); bx(10.85,3.9,1.7,15.15,5.3,1.88,'#f4f1ea','~','T');
+  for (const x of [11.6,13,14.4]) {
+    bx(x-.35,5.45,1.25,x+.35,6.1,1.4,'#8a5530','=');
+    for (const [i,j] of [[-.3,5.5],[.24,5.5],[-.3,6],[.24,6]]) bx(x+i,j,0,x+i+.06,j+.05,1.25,'#26262a','|');
+  }
+  // Dining
+  bx(19,3,1.35,20,5,1.5,'#8a5a30','=','N'); bx(19.4,3.9,0,19.6,4.1,1.35,'#5a3a20','|','N');
+  // Living: white sectional, wood table, rug, floating TV unit
+  bx(10.5,11,0,16.5,18,.04,'#cdbb98','≈');
+  bx(15.6,11,0,17,18.6,.9,'#d8ccb8','.','C'); bx(16.5,11,.9,17,18.6,2,'#e4d8c4','.','C');
+  bx(11.5,17.4,0,15.6,18.6,.9,'#d8ccb8','.','C'); bx(11.5,18.6,0,17,19,2,'#e4d8c4','.','C');
+  for (const y of [11.5,13.5,15.5]) bx(16.2,y,.9,16.5,y+1,1.7,y===13.5?'#4f6b3c':'#f0e8d8',':','C');
+  bx(15.5,16,.9,16.4,17.6,1,'#5a7444','#','C');
+  bx(12,12.8,.8,13.8,15.6,1,'#a86c38','=','N'); bx(12.1,12.9,0,13.7,15.5,.25,'#8a5428','=','N'); bx(12.3,13.1,.25,13.5,13.5,.8,'#96602e','|','N'); bx(12.3,14.9,.25,13.5,15.3,.8,'#96602e','|','N');
+  bx(12.7,14,1,13,14.3,1.5,'#f4f0e6'); bx(12.5,13.8,1.5,13.2,14.5,2,'#6a9a48','*');
+  bx(9,11.5,.6,9.8,16.5,1.3,'#f2eee6','|','V'); bx(9,11.5,1.3,9.85,16.5,1.42,'#a86c38','=','V');
+  bx(9,12.2,1.9,9.12,15.8,3.7,'#101216',' ','V');
+  bx(9,11,4,9.4,16,4.1,'#a86c38','='); for (const y of [13,14.5]) { bx(9,y,4.1,9.1,y+1,5,'#222222'); bx(9.1,y+.1,4.2,9.12,y+.9,4.9,'#e8e4d0','♣'); }
+  for (let y=9.2;y<11;y+=.4) bx(9,y,0,9.12,y+.2,HI,'#b47a42','|');
+  bx(9.3,9.6,0,10,10.3,1,'#f0ece4',' ','P'); bx(9.2,9.4,1,10.2,10.5,2.8,'#3f8a3c','♣','P');
+  // Ceiling fan
+  bx(13.45,13.95,4.5,13.65,14.15,HI,'#3a2a20','|');
+  // Bedroom: upholstered bed, slat wall with LED, wardrobe, vanity, TV
+  bx(24.5,1.8,0,30,6.8,.03,'#b8aa98','.');
+  bx(26,2.5,0,30.6,5.8,.7,'#8a8078','.','B'); bx(26,2.6,.7,30.5,5.7,1.25,'#ece6dc','.','B');
+  bx(26.2,2.55,1.25,27.5,5.75,1.32,'#7a6a5c','≈','B'); bx(30.5,2.2,0,30.85,6.1,2.3,'#968a80','|','B');
+  for (const y of [2.8,3.55,4.3,5.05]) bx(29.7,y,1.25,30.4,y+.6,1.8,y%1.5<.6?'#f4f0ea':'#6a5a50',':','B');
+  for (let y=1.1;y<8;y+=.5) bx(30.9,y,0,31,y+.25,HI,'#8a6a4c','|');
+  bx(30.6,1,HI-.15,30.9,8,HI-.05,'#ffd890','*');
+  for (const y of [1.6,6.2]) { bx(30,y,.5,30.9,y+.7,1.2,'#c8bcae','=','P'); bx(30.5,y+.3,2.6,30.6,y+.4,3.6,'#ffe0a0','|'); }
+  for (let x=23;x<29;x+=1) bx(x,1,0,x+.96,1.7,4.6,x===25||x===26?'#3a3028':'#a89a8c',x===25||x===26?'‖':'|','R');
+  bx(24,7.3,1.4,27,8,1.55,'#b8aa9c','=','N'); bx(24.1,7.9,.2,24.25,8,1.4,'#6a5c50','|','N');
+  bx(24.6,7.9,2,25.4,8,2.9,'#ffe8b0','O'); bx(25.8,7.9,2.8,27.4,8,4,'#101216',' ','V');
+  bx(25,6.4,.9,25.9,7.1,1.1,'#d8d0c4',':'); bx(25,6.4,1.1,25.9,6.55,2.2,'#d8d0c4',':'); bx(25.4,6.7,0,25.5,6.8,.9,'#222222','|');
+}
+class Renderer {
+  static eye() { return S.sit?2.3:EYE; }
+  static basis() {
+    const c=Math.cos(S.a), s=Math.sin(S.a), cp=Math.cos(pitch), sp=Math.sin(pitch);
+    return {f:[c*cp,s*cp,sp], r:[-s,c,0], u:[-c*sp,-s*sp,cp]};
+  }
+  static trace(o,d,boxes) { // nearest box inside the room, else the room shell
+    const [X1,Y1,X2,Y2]=BOUNDS, lo=[X1,Y1,0], hi=[X2,Y2,HI];
+    let t=1e9, axis=2, b=null;
+    for (let i=0;i<3;i++) { const n=((d[i]>0?hi[i]:lo[i])-o[i])/d[i]; if (n<t) { t=n; axis=i; } }
+    for (const q of boxes) {
+      let near=-1e9, far=1e9, ax=0;
+      for (let i=0;i<3;i++) {
+        let a=(q[i]-o[i])/d[i], z=(q[i+3]-o[i])/d[i];
+        if (a>z) { const m=a; a=z; z=m; }
+        if (a>near) { near=a; ax=i; }
+        if (z<far) far=z;
+        if (near>far) break;
+      }
+      if (near<=far&&near>.05&&near<t) { t=near; b=q; axis=ax; }
+    }
+    return {t,b,axis,x:o[0]+d[0]*t,y:o[1]+d[1]*t,z:o[2]+d[2]*t};
+  }
+  static shade(hex,k) { return `rgb(${[1,3,5].map(i=>Math.min(255,parseInt(hex.slice(i,i+2),16)*k)|0)})`; }
+  static draw() {
+    if (typeof Kit!=='undefined'&&Kit.mode) return;
+    const cv=$('#view'), g=cv.getContext('2d'), cols=Math.min(this.res||360,innerWidth/2|0), rows=Math.round(cols*innerHeight/innerWidth);
+    const sun=World.daylight()*(World.rain()?.7:1), light=S.lights[ROOM]?1:.4+sun*.5;
+    const extra=[], add=(x1,y1,z1,x2,y2,z2,col)=>extra.push([x1,y1,z1,x2,y2,z2,col,' ','','']);
+    if (ROOM==='Kitchen') {
+      const j=S.jobs[0], from={fridge:[10,2.4],spice:[16.5,2.4],food:[15.5,2.4]};
+      if (j&&j.phase>=2) {
+        const a=from[ING[j.id][3]], p=j.phase<3?0:1, x=a[0]+(13-a[0])*p, y=a[1]+(4.3-a[1])*p;
+        add(x-.2,y-.2,2.1,x+.2,y+.2,2.5,ING[j.id][4]);
+      }
+      Object.keys(S.table).filter(id=>S.table[id]).forEach((id,n)=>add(11.2+n*.45,4.2,1.88,11.5+n*.45,4.6,2.2,ING[id][4]));
+      if (S.pot.placed) add(14.2,1.3,1.82,14.8,1.9,S.pot.pan?2.02:2.35,'#c8ccd0');
+    }
+    if (ROOM==='Living room') {
+      const sp=0;
+      for (const n of [0,2.1,4.2]) for (const r of [.4,.75,1.1]) {
+        const x=13.55+Math.cos(sp+n)*r, y=14.05+Math.sin(sp+n)*r; add(x-.2,y-.2,4.42,x+.2,y+.2,4.5,'#5a3a26');
+      }
+    }
+    // only redraw when something visible has changed, so a still view stays perfectly still
+    const sig=[S.x,S.y,S.a,pitch,S.sit,light.toFixed(2),innerWidth,innerHeight,cols,BOXES.length,JSON.stringify(extra)].join();
+    if (sig===this.sig) return;
+    this.sig=sig;
+    const started=performance.now();
+    if (!this.buf||this.buf.width!==cols||this.buf.height!==rows) {
+      this.buf=Object.assign(document.createElement('canvas'),{width:cols,height:rows});
+      this.img=this.buf.getContext('2d').createImageData(cols,rows);
+    }
+    if (cv.width!==innerWidth||cv.height!==innerHeight) { cv.width=innerWidth; cv.height=innerHeight; }
+    const o=[S.x,S.y,this.eye()], B=this.basis(), step=1.6/cols, dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    const seen=[]; // screen rectangle of each box, so each pixel tests only a few
+    for (const q of BOXES.concat(extra)) {
+      let i0=1e9,i1=-1e9,r0=1e9,r1=-1e9,behind=0;
+      for (let n=0;n<8;n++) {
+        const p=[q[n&1?3:0]-o[0],q[n&2?4:1]-o[1],q[n&4?5:2]-o[2]], z=dot(p,B.f);
+        if (z<.05) { behind++; continue; }
+        const i=dot(p,B.r)/z/step+cols/2, r=rows/2-dot(p,B.u)/z/step;
+        i0=Math.min(i0,i); i1=Math.max(i1,i); r0=Math.min(r0,r); r1=Math.max(r1,r);
+      }
+      if (behind===8) continue;
+      if (behind) { i0=r0=-1e9; i1=r1=1e9; }
+      seen.push([i0-1,i1+1,r0-1,r1+1,q]);
+    }
+    const rgb=this.rgb||(this.rgb={}), px=this.img.data, d=[0,0,0];
+    let at=0;
+    for (let r=0;r<rows;r++) {
+      const v=(rows/2-r-.5)*step, row=seen.filter(s=>r>=s[2]&&r<=s[3]);
+      for (let i=0;i<cols;i++) {
+        const u=(i+.5-cols/2)*step;
+        for (let n=0;n<3;n++) d[n]=(B.f[n]+B.r[n]*u+B.u[n]*v)||1e-6;
+        const near=[]; for (const s of row) if (i>=s[0]&&i<=s[1]) near.push(s[4]);
+        const h=this.trace(o,d,near);
+        let color, face=[.92,.78,d[2]<0?1.12:.65][h.axis];
+        if (h.b) {
+          color=h.b[6];
+          const q=h.b, w=.01+h.t*.004, P=[h.x,h.y,h.z]; // thin outline for definition
+          for (let n=0;n<3;n++) if (n!==h.axis&&(P[n]-q[n]<w||q[n+3]-P[n]<w)) { face*=.72; break; }
+        } else if (h.axis===2&&d[2]<0) {
+          color=ROOM==='Living room'?'#d8d2c6':Math.floor(h.y*1.6)%2?'#b08458':'#a87e54'; face=1;
+        } else if (h.axis===2) {
+          color=Math.abs(h.x%3-1.5)<.2&&Math.abs(h.y%3-1.5)<.2?'#fff0b8':'#e8e4da'; face=1;
+        } else color=h.z<.25?'#f8f4ec':WALL;
+        const c=rgb[color]||(rgb[color]=[1,3,5].map(n=>parseInt(color.slice(n,n+2),16)));
+        const k=Math.min(1.15,light*face*Math.max(.65,1-h.t/40));
+        px[at++]=c[0]*k; px[at++]=c[1]*k; px[at++]=c[2]*k; px[at++]=255;
+      }
+    }
+    this.buf.getContext('2d').putImageData(this.img,0,0);
+    g.imageSmoothingEnabled=true; g.drawImage(this.buf,0,0,innerWidth,innerHeight);
+    
+  }
+  static pick() {
+    const h=this.trace([S.x,S.y,this.eye()],this.basis().f.map(n=>n||1e-6),BOXES);
+    if (h.t>4) return null;
+    if (h.b) return h.b[8]?{c:h.b[8],k:h.b[9]}:null;
+    return h.axis===2?null:{c:'#',k:''};
+  }
+}
+class Anim { // retrieval: open, reach, take, carry, place
+  static DUR = [1,1,1,3,1];
+  static update(dt) { // real seconds so motion stays visible at every speed
+    const j=S.jobs[0];
+    $('#hands').textContent='';
+    if (!j) return;
+    j.t+=dt;
+    if (j.t>=this.DUR[j.phase]) {
+      j.t=0; j.phase++;
+      if (j.phase===2) { j.qty=Math.min(j.qty,S.stock[j.id]); S.stock[j.id]-=j.qty; }
+      if (j.phase===5) { S.table[j.id]=(S.table[j.id]||0)+j.qty; S.jobs.shift(); return; }
+    }
+    const [name]=ING[j.id];
+    $('#hands').textContent = [
+      `[|  |] opening ${ING[j.id][3]==='fridge'?'fridge':ING[j.id][3]+' cabinet'}`,
+      `   ,,,, \n  (    ) reaching for ${name}\n   \\  \\`,
+      `  [${name}]\n  (|||) picking up\n   \\  \\`,
+      `  [${name}]\n  (____) carrying\n   \\  \\`,
+      `  (|||)\n  [${name}] placing\n  =======`][j.phase];
+  }
+}
+
+class Cooking {
+  static update(dt) {
+    const p=S.pot;
+    while (dt>0) {
+      const s=Math.min(1,dt); dt-=s;
+      const grams=p.items.chicken||0, C=(p.pan?350:600)+4.18*p.liquid+3.3*grams; // J per degree
+      const power=(p.on?p.heat*150:0)-(p.lid?3:p.pan?6:4)*(p.T-S.indoor);
+      p.T+=power*s/C;
+      if (p.liquid>0) {
+        let boil=0;
+        if (p.T>100) { boil=(p.T-100)*C/2260; p.T=100; } // excess energy makes steam
+        const lost=Math.min(p.liquid, boil+Math.max(0,p.T-40)*.002*s*(p.lid?.2:p.pan?3:1));
+        p.liquid-=lost; p.boiled+=lost;
+      }
+      p.T=Math.min(p.T,260);
+      if (!grams) continue;
+      p.core+=(p.T-p.core)*s/300;
+      if (p.cooking&&p.on) p.time+=s;
+      if (p.core>60) p.progress+=s*2**((p.core-80)/10)/3600;
+      if (p.T>135) p.burn+=s*(p.T-135)/6000;
+      if (p.progress>2.5) p.burn+=s/3600;
+      if (p.core>65) S.prep.chicken=p.progress>=1?'cooked':'cooking';
+    }
+  }
+  static condition() {
+    const p=S.pot;
+    return p.burn>.5?'BURNT':p.burn>.1?'Scorching':!p.items.chicken?'No chicken':
+      p.progress>=2.5?'Overcooked':p.progress>=1?'Cooked, tender':p.progress>.4?'Undercooked':'Raw';
+  }
+}
+
+class UI {
+  static open(title,text,actions) {
+    document.exitPointerLock?.();
+    const el=$('#panel'); el.hidden=false; el.innerHTML=`<h2>${title}</h2><p></p>`;
+    el.querySelector('p').textContent=text;
+    el.querySelector('p').style.whiteSpace='pre-line';
+    for (const [label,fn,keep] of [...actions,['Close',()=>{}]]) {
+      const b=document.createElement('button'); b.textContent=label;
+      b.onclick=()=>{ this.close(); fn(); if (keep) Interact.use(); };
+      el.append(b);
+    }
+  }
+  static close() { $('#panel').hidden=true; }
+  static say(m) { this.note=m; this.noteUntil=performance.now()+3000; }
+  static ask(id,max,done) {
+    const [name,unit]=ING[id];
+    this.open(name,`How much? (0 to ${max} ${unit})`,[['Confirm',()=>{
+      const n=Math.min(max,Math.max(0,Math.floor(+$('#qty').value||0)));
+      if (n) done(n);
+    }]]);
+    const input=Object.assign(document.createElement('input'),{id:'qty',type:'range',min:0,max,value:Math.min(max,{chicken:500,garlic:6,soy:60,vinegar:80,bay:3,pepper:3,oil:15}[id]||1)});
+    const out=document.createElement('b'); out.textContent=input.value+' '+unit; input.oninput=()=>out.textContent=input.value+' '+unit;
+    $('#panel p').after(input,out);
+  }
+  static hud() {
+    const t=S.time|0, p=S.pot, two=n=>String(n).padStart(2,'0');
+    $('#hud').textContent=`${World.room()}  ${two(t/3600%24|0)}:${two(t/60%60|0)}  ${S.speed}x`;
+    $('#cook').textContent = p.placed ? `Chicken adobo
+${Object.entries(p.items).map(([k,v])=>`${ING[k][0]}: ${Math.round(v)} ${ING[k][1]}`).join('\n')}
+Pot ${p.T.toFixed(0)}°C  Heat ${p.on?p.heat:'off'}
+Liquid ${p.liquid.toFixed(0)} ml  Boiled off ${p.boiled.toFixed(0)} ml
+Simmer time ${(p.time/60).toFixed(1)} min
+Doneness ${(p.progress*100).toFixed(0)}%
+${Cooking.condition()}` : '';
+    $('#prompt').textContent = performance.now()<this.noteUntil ? this.note : target ? target.name : '';
+  }
+}
+
+class Interact {
+  static find() {
+    const h=Renderer.pick(), c=h?.c;
+    target=!c||c===' '?null:{c,k:h.k,name:c==='D'?`Door to ${PAGES[h.k]}`:c==='#'?`Light switch (${World.room()})`:c==='W'?'Window':FURN[c][0]};
+  }
+  static use() {
+    if (!target) return;
+    const {c,k,name}=target, p=S.pot, acts=[];
+    if (c==='D') { keep(SPAWNS[k]); location.href=k+'.html'; return; }
+    let text='';
+    const add=(l,f,keep=true)=>acts.push([l,f,keep]);
+    const sit=()=>add(S.sit?'Stand':'Sit',()=>S.sit=!S.sit,false);
+    if (c==='#') add(S.lights[World.room()]?'Light off':'Light on',()=>S.lights[World.room()]=!S.lights[World.room()]);
+    else if (c==='D') {
+      const d=S.doors[k]; text=d.locked?'Locked':d.open?'Open':'Closed';
+      if (LOCKED.includes(k)) text='This room is coming later.';
+      else if (!d.locked) add(d.open?'Close':'Open',()=>{
+        if (d.open && `${S.x|0},${S.y|0}`===k) UI.say('Step out of the doorway first');
+        else d.open=!d.open;
+      });
+      if (!d.open&&!LOCKED.includes(k)) add(d.locked?'Unlock':'Lock',()=>d.locked=!d.locked);
+    } else if (c==='W') add(S.windows[k]?'Close':'Open',()=>S.windows[k]=!S.windows[k]);
+    else if ('SFf'.includes(c)) {
+      const src={S:'spice',F:'fridge',f:'food'}[c], open=S.open[src];
+      add(open?'Close door':'Open and inspect',()=>{ S.open[src]=!open; if (c==='F') S.fridge=!open; });
+      if (c==='F') text=`Temperature ${S.fridgeT.toFixed(1)}°C\nStored meal: ${S.leftovers?S.leftovers.text:'none'}`;
+      if (open) {
+        for (const id in ING) if (ING[id][3]===src) add(`${ING[id][0]}: ${S.stock[id]} ${ING[id][1]}`,()=>{
+          if (!S.stock[id]) return UI.say('None left');
+          UI.ask(id,S.stock[id],qty=>S.jobs.push({id,qty,phase:0,t:0}));
+        },false);
+        if (c==='F'&&S.bowl&&!S.mw.inside&&!S.leftovers) add('Store meal',()=>{ S.leftovers=S.bowl; S.bowl=null; });
+        if (c==='F'&&S.leftovers&&!S.bowl) add('Take out meal',()=>{ S.bowl=S.leftovers; S.leftovers=null; });
+      }
+    } else if (c==='T') {
+      text=Object.entries(S.table).filter(e=>e[1]).map(([i,n])=>`${ING[i][0]}: ${n} ${ING[i][1]}${S.prep[i]?' ('+S.prep[i]+')':''}`).join('\n')||'No ingredients on the table.';
+      text+=S.knife==='table'?'\nKnife and chopping board ready.':'\nGet the knife and board from the utensil drawer.';
+      if (S.knife==='table') add('Put knife and board away',()=>S.knife='drawer');
+      if (S.knife==='table'&&S.table.garlic&&S.prep.garlic!=='chopped') add(S.prep.garlic==='whole'?'Peel garlic':'Chop garlic with knife',()=>S.prep.garlic=S.prep.garlic==='whole'?'peeled':'chopped');
+      if (S.knife==='table'&&S.table.chicken&&S.prep.chicken==='unprepared') add('Cut chicken on board',()=>S.prep.chicken='prepared');
+      for (const id in S.table) if (S.table[id]) add(`Return ${ING[id][0]}`,()=>{
+        S.stock[id]+=S.table[id]; S.table[id]=0;
+      });
+    } else if (c==='O') {
+      if (!p.placed) add('Place pot on stove',()=>p.placed=true);
+      else {
+        for (const id in S.table) if (S.table[id]) add(`Add ${ING[id][0]}`,()=>{
+          if (id==='chicken'&&S.prep.chicken==='unprepared') return UI.say('Cut the chicken first');
+          if (id==='garlic'&&S.prep.garlic!=='chopped') return UI.say('Peel and chop the garlic first');
+          const n=S.table[id];
+          if (id==='chicken') p.core=(p.core*(p.items.chicken||0)+S.indoor*n)/((p.items.chicken||0)+n);
+          p.items[id]=(p.items[id]||0)+n; S.table[id]=0;
+          if (id==='soy'||id==='vinegar') p.liquid+=n;
+        });
+        add('Add 100 ml water',()=>{p.liquid+=100; S.water+=.1; p.T-=(p.T-25)*.2;});
+        add(p.on?'Turn stove off':'Turn stove on',()=>p.on=!p.on);
+        add('Heat +',()=>p.heat=Math.min(10,p.heat+1));
+        add('Heat −',()=>p.heat=Math.max(1,p.heat-1));
+        add(p.pan?'Use the pot':'Use the frying pan',()=>p.pan=!p.pan);
+        add(p.lid?'Remove lid':'Cover with lid',()=>p.lid=!p.lid);
+        add('Start cooking',()=>{
+          const miss=['chicken','garlic','soy','vinegar','bay','pepper','oil'].filter(i=>!p.items[i]);
+          if (miss.length) UI.say('Missing: '+miss.map(i=>ING[i][0]).join(', '));
+          else { p.cooking=true; p.on=true; }
+        });
+        if (p.items.chicken&&!p.on) add('Serve into bowl',()=>{
+          if (S.bowl) return UI.say('The bowl is full. Eat or store that meal first');
+          S.bowl={text:`Adobo, ${Cooking.condition()}, ${p.liquid.toFixed(0)} ml sauce`,T:p.T};
+          Object.assign(p,fresh().pot,{placed:true,T:p.T});
+          S.prep={chicken:'unprepared',garlic:'whole'};
+        });
+      }
+      text=S.bowl?'Serving bowl: '+S.bowl.text:'';
+    } else if (c==='w') {
+      const o=S.open.drawer;
+      add(o?'Close drawer':'Open drawer',()=>S.open.drawer=!o);
+      text=o?(S.knife==='drawer'?'Inside: knife and chopping board':'The drawer is empty'):'Closed';
+      if (o&&S.knife==='drawer') add('Take knife and board to the table',()=>S.knife='table');
+    } else if (c==='M') {
+      const m=S.mw;
+      text=`Door ${m.open?'open':'closed'}. ${m.inside?S.bowl.text+', '+S.bowl.T.toFixed(0)+'°C':'Empty'}\nTime left ${Math.ceil(m.left)} s`;
+      add(m.open?'Close door':'Open door',()=>{ m.open=!m.open; m.left=0; });
+      if (m.open&&S.bowl) add(m.inside?'Take bowl out':'Put bowl in',()=>m.inside=!m.inside);
+      if (!m.open&&m.inside) { add('Add 30 s',()=>m.left+=30); add('Stop',()=>m.left=0); }
+    } else if (c==='L') {
+      const q=S.wash, names=['Quick','Normal','Heavy'];
+      text=`Clothes ${q.clothes}, detergent ${q.soap} ml, ${names[q.cycle]} cycle\n${q.left>0?'Washing, '+Math.ceil(q.left/60)+' min left':q.done?'Clothes are clean':'Idle'}`;
+      if (q.left<=0) {
+        if (q.done) add('Unload clean clothes',()=>{ q.done=false; q.clothes=0; });
+        else {
+          add('Add a garment',()=>q.clothes=Math.min(10,q.clothes+1));
+          add('Add 20 ml detergent',()=>q.soap=Math.min(100,q.soap+20));
+          add('Change cycle',()=>q.cycle=(q.cycle+1)%3);
+          add('Start washing',()=>{
+            if (!q.clothes||!q.soap) return UI.say('Add clothes and detergent first');
+            q.left=[900,2400,3600][q.cycle]; S.water+=[30,50,70][q.cycle];
+          });
+        }
+      }
+    } else if (c==='K') {
+      text=`Water used: ${S.water.toFixed(1)} L`;
+      add(S.faucet?'Faucet off':'Faucet on',()=>S.faucet=!S.faucet);
+    } else if (c==='V') {
+      text=S.tv?`Channel ${S.tv}: ${['News','Cooking show','Cartoons'][S.tv-1]}`:'Off';
+      add(S.tv?'Turn off':'Turn on',()=>S.tv=S.tv?0:1);
+      if (S.tv) add('Next channel',()=>S.tv=S.tv%3+1);
+    } else {
+      text=`A ${name.toLowerCase()}.`; if ('BCUNH'.includes(c)) sit();
+      if (c==='N'&&S.bowl&&!S.mw.inside) add('Eat the meal',()=>{ UI.say('You ate the adobo'); S.bowl=null; });
+      if (c==='H') add('Push chair',()=>{
+        const [x,y]=k.split(',').map(Number), dx=Math.cos(S.a), dy=Math.sin(S.a);
+        const nx=x+(Math.abs(dx)>Math.abs(dy)?Math.sign(dx):0), ny=y+(Math.abs(dx)>Math.abs(dy)?0:Math.sign(dy));
+        if (grid[ny][nx]!=='.') return UI.say('Something is in the way');
+        S.moved.push([k,nx+','+ny]); World.build();
+      },false);
+    }
+    if (c==='#') add(['Heating and cooling: off','Cooling to 23°C','Heating to 27°C'][S.hvac],()=>S.hvac=(S.hvac+1)%3);
+    UI.open(name,text,acts);
+  }
+}
+
+class Game {
+  static move(dt) {
+    if (S.sit) return;
+    const f=(keys.KeyW|0)-(keys.KeyS|0)-joy.y, s=(keys.KeyD|0)-(keys.KeyA|0)+joy.x;
+    S.a+=((keys.ArrowRight|0)-(keys.ArrowLeft|0))*2*dt;
+    const v=(keys.ShiftLeft||keys.ShiftRight||Math.hypot(joy.x,joy.y)>.95?4:2.2)*dt/Math.max(1,Math.hypot(f,s));
+    const free=(x,y)=>[-.4,.4].every(i=>[-.4,.4].every(j=>!World.solid(x+i,y+j)));
+    const nx=S.x+(Math.cos(S.a)*f-Math.sin(S.a)*s)*v, ny=S.y+(Math.sin(S.a)*f+Math.cos(S.a)*s)*v;
+    if (free(nx,S.y)) S.x=nx;
+    if (free(S.x,ny)) S.y=ny;
+  }
+  static world(dt) {
+    S.time+=dt;
+    const open=Object.values(S.windows).filter(Boolean).length;
+    S.indoor+=(World.outdoor()-S.indoor)*Math.min(1,dt*(1+open*2)/20000);
+    if (S.hvac) S.indoor+=((S.hvac===1?23:27)-S.indoor)*Math.min(1,dt/1800);
+    const m=S.mw, q=S.wash;
+    if (S.bowl) {
+      if (m.left>0&&m.inside&&!m.open) { const s=Math.min(dt,m.left); m.left-=s; S.bowl.T=Math.min(100,S.bowl.T+s*.8); }
+      else S.bowl.T+=(S.indoor-S.bowl.T)*Math.min(1,dt/1200);
+    }
+    if (q.left>0) { q.left-=dt; if (q.left<=0) q.done=true; }
+    S.fridgeT+=((S.fridge?S.indoor:4)-S.fridgeT)*Math.min(1,dt/(S.fridge?600:300));
+    if (S.faucet) S.water+=dt*.1;
+    Cooking.update(dt);
+  }
+  static loop(now) {
+    const dt=Math.min(.1,(now-last)/1000); last=now;
+    if (!paused) {
+      if ($('#panel').hidden) this.move(dt);
+      this.world(dt*S.speed);
+      Anim.update(dt);
+    }
+    Interact.find(); Renderer.draw(); UI.hud();
+    requestAnimationFrame(t=>this.loop(t));
+  }
+  static pause(v) {
+    paused=v; keys={}; $('#pause').hidden=!v;
+    if (v) { UI.close(); document.exitPointerLock?.(); }
+  }
+  static menu(a) {
+    try {
+      if (a==='save') { localStorage.setItem(KEY,JSON.stringify(S)); $('#msg').textContent='Saved.'; }
+      if (a==='load') {
+        const d=localStorage.getItem(KEY);
+        if (d) { S=JSON.parse(d); World.build(); }
+        $('#msg').textContent=d?'Loaded.':'No saved game yet.';
+      }
+    } catch (e) { $('#msg').textContent='Browser storage is unavailable.'; }
+    if (a==='restart') { S=fresh(); [S.x,S.y,S.a]=SPAWNS[HERE]; try { localStorage.removeItem(KEY); } catch (e) {} $('#msg').textContent='Restarted.'; }
+    if (a==='resume') {
+      this.pause(false);
+      if (matchMedia('(pointer: coarse)').matches)
+        document.documentElement.requestFullscreen?.().then(()=>screen.orientation.lock?.('landscape')).catch(()=>{});
+      else $('#view').requestPointerLock?.();
+    }
+  }
+}
+
+addEventListener('keydown',e=>{
+  if (e.code==='Escape') return Game.pause(!paused);
+  if (paused||!$('#panel').hidden) return;
+  keys[e.code]=true;
+  if (e.code==='KeyE') { e.preventDefault(); Interact.use(); }
+  const n='12345'.indexOf(e.key);
+  if (n>=0) S.speed=[1,2,5,10,20][n];
+});
+addEventListener('keyup',e=>keys[e.code]=false);
+addEventListener('mousemove',e=>{ if (document.pointerLockElement) S.a+=e.movementX*sens*.0008; });
+document.addEventListener('pointerlockchange',()=>{
+  if (!document.pointerLockElement&&$('#panel').hidden&&!paused) Game.pause(true);
+});
+$('#view').onclick=e=>{ if (e.pointerType!=='touch'&&!paused&&$('#panel').hidden) $('#view').requestPointerLock?.(); };
+$('#pause').onclick=e=>{ if (e.target.dataset.a) Game.menu(e.target.dataset.a); };
+$('#sens').oninput=e=>sens=+e.target.value;
+const stick=$('#stick'), knob=stick.firstChild, portrait=matchMedia('(orientation: portrait) and (pointer: coarse)');
+let joy={x:0,y:0}, look=null;
+function steer(e) {
+  const r=stick.getBoundingClientRect(), R=r.width/2;
+  let x=(e.clientX-r.left-R)/R, y=(e.clientY-r.top-R)/R;
+  const m=Math.max(1,Math.hypot(x,y)); joy={x:x/m,y:y/m};
+  knob.style.transform=`translate(${joy.x*R*.6}px,${joy.y*R*.6}px)`;
+}
+const release=()=>{ joy={x:0,y:0}; knob.style.transform=''; };
+stick.onpointerdown=e=>{ stick.setPointerCapture(e.pointerId); steer(e); };
+stick.onpointermove=e=>{ if (stick.hasPointerCapture(e.pointerId)) steer(e); };
+stick.onpointerup=stick.onpointercancel=release;
+const view=$('#view');
+view.onpointerdown=e=>{ if (false) { look={id:e.pointerId,x:e.clientX,y:e.clientY}; view.setPointerCapture(e.pointerId); } };
+view.onpointermove=e=>{ if (look&&e.pointerId===look.id&&!paused&&$('#panel').hidden) { S.a+=(e.clientX-look.x)*sens*.0014; pitch=Math.max(-1.5,Math.min(1.5,pitch-(e.clientY-look.y)*sens*.0014)); look.x=e.clientX; look.y=e.clientY; } };
+view.onpointerup=view.onpointercancel=()=>look=null;
+$('#use').onclick=()=>{ if (!paused&&$('#panel').hidden) { release(); Interact.use(); } };
+$('#spd').onclick=()=>{ const v=[1,2,5,10,20]; S.speed=v[(v.indexOf(S.speed)+1)%5]; };
+$('#stop').onclick=()=>{ release(); Game.pause(true); };
+setInterval(()=>$('#spd').textContent=S.speed+'x',200);
+portrait.onchange=()=>{ release(); if (portrait.matches) Game.pause(true); };
+const keep=at=>{ try { localStorage.setItem(KEY,JSON.stringify(Object.assign({},S,at&&{x:at[0],y:at[1],a:at[2]}))); } catch (e) {} };
+try { const d=localStorage.getItem(KEY); if (d) S=Object.assign(fresh(),JSON.parse(d)); } catch (e) {}
+[S.x,S.y,S.a]=SPAWNS[HERE]; S.sit=false;
+if (!portrait.matches) Game.pause(false);
+World.build();
+requestAnimationFrame(t=>Game.loop(t));
+</script>
+<script>
+(()=>{ // real 3D rendering (three.js); falls back to the old view if it cannot load
+if (!window.THREE) return;
+const T=THREE, cv=document.createElement('canvas');
+cv.style.cssText='position:fixed;left:0;top:0;width:100%;height:100%';
+document.body.insertBefore(cv,$('#view')); $('#view').style.cssText='position:fixed;inset:0;width:100%;height:100%';
+const gl=new T.WebGLRenderer({canvas:cv,antialias:true});
+gl.setPixelRatio(Math.min(1.25,devicePixelRatio||1));
+gl.shadowMap.enabled=true; gl.shadowMap.type=T.PCFSoftShadowMap; gl.outputEncoding=T.sRGBEncoding;
+const scene=new T.Scene(), cam=new T.PerspectiveCamera(50,2,.05,100); cam.up.set(0,0,1);
+const col=h=>new T.Color(h).convertSRGBToLinear();
+const mat=(h,rough=.75,metal=0,more={})=>new T.MeshStandardMaterial(Object.assign({color:col(h),roughness:rough,metalness:metal},more));
+const put=(group,geo,m,x,y,z)=>{ const o=new T.Mesh(geo,m); o.position.set(x,-y,z); o.castShadow=o.receiveShadow=true; group.add(o); return o; };
+function soft(w,d,h) { // box with rounded edges
+  const r=Math.min(.14,w/4,d/4,h/4), s=new T.Shape(), a=w/2-r, b=d/2-r;
+  s.moveTo(-a,-b); s.lineTo(a,-b); s.lineTo(a,b); s.lineTo(-a,b);
+  const g=new T.ExtrudeGeometry(s,{depth:h-2*r,bevelThickness:r,bevelSize:r,bevelSegments:4});
+  g.translate(0,0,-(h-2*r)/2); return g;
+}
+function shape(group,q) {
+  const [x1,y1,z1,x2,y2,z2,c,ch,sym]=q, w=x2-x1, d=y2-y1, h=z2-z1, x=x1+w/2, y=y1+d/2, z=z1+h/2;
+  const steel=sym==='F'||sym==='M'||(sym==='O'&&z2<1.8);
+  if (ch==='♣'&&sym!=='V'||ch==='*'&&h>.2) { // foliage
+    for (let i=0;i<40;i++) put(group,new T.SphereGeometry(.13+i%3*.03,8,6),mat(i%2?c:'#356b30',.9),
+      x+Math.sin(i*7.1)*w*.45,y+Math.cos(i*3.3)*d*.45,z+Math.sin(i*1.7)*h*.45).scale.set(1,.6,1.2);
+    return;
+  }
+  if (sym==='W') {
+    put(group,new T.BoxGeometry(w,d,h),new T.MeshBasicMaterial({color:0xffffff}),x,y,z);
+    for (const [px,pz,fw,fh] of [[x,z1,w,.1],[x,z2,w,.1],[x,z,w,.06],[x1,z,.1,h],[x,z,.06,h],[x2,z,.1,h]])
+      put(group,new T.BoxGeometry(fw,d+.06,fh),mat('#202226'),px,y,pz);
+    return;
+  }
+  if (c==='#ffffff'&&h>3) { put(group,new T.BoxGeometry(w,d,h),new T.MeshBasicMaterial({color:0xffffff}),x,y,z); return; }
+  const seat=ch==='='&&!sym&&z1>1&&w<1, leg=ch==='|'&&w<.3&&d<.3&&h>.5;
+  if (seat||leg) {
+    put(group,new T.CylinderGeometry(w/2,w/2,h,24),mat(c,.5,leg?.6:0),x,y,z).rotation.x=Math.PI/2; return;
+  }
+  const glow=ch==='*'||ch==='^'||ch==='O'&&sym!=='D';
+  const m=mat(c,steel?.32:sym==='T'&&ch==='~'?.15:'BC'.includes(sym||'-')?.95:.65,steel?.65:0,glow?{emissive:col(c),emissiveIntensity:.8}:{});
+  const round='BC'.includes(sym||'-')&&Math.min(w,d,h)>.12;
+  put(group,round?soft(w,d,h):new T.BoxGeometry(w,d,h),m,x,y,z);
+  if (sym==='D') put(group,new T.SphereGeometry(.09,16,12),mat('#d8b860',.3,.8),
+    w>d?x2-.25:(x1>(BOUNDS[0]+BOUNDS[2])/2?x1-.05:x2+.05), w>d?(y1>(BOUNDS[1]+BOUNDS[3])/2?y1-.05:y2+.05):y2-.25, 1.9);
+}
+function floorTex() {
+  const c=Object.assign(document.createElement('canvas'),{width:512,height:512}), g=c.getContext('2d'), tile=ROOM==='Living room';
+  for (let i=0;i<8;i++) {
+    g.fillStyle=tile?'#ded8cc':['#b08458','#a67a4e','#b98e62','#a27648'][i%4]; g.fillRect(0,i*64,512,64);
+    g.fillStyle=tile?'#c4beb2':'#7a5636'; g.fillRect(0,i*64,512,2);
+    g.fillRect(tile?i*64:(i*197)%512,tile?0:i*64,2,tile?512:64);
+    if (!tile) for (let k=0;k<30;k++) { g.fillStyle='#0000000e'; g.fillRect((k*97+i*31)%512,i*64+(k*13)%60+2,90,1); }
+  }
+  const t=new T.CanvasTexture(c); t.encoding=T.sRGBEncoding; t.wrapS=t.wrapT=T.RepeatWrapping; t.repeat.set(2,2); t.anisotropy=8; return t;
+}
+const hemi=new T.HemisphereLight(0xffffff,0x8a7a68,.6), lamp=new T.PointLight(0xffe4bc,.6,30), sunl=new T.DirectionalLight(0xfff4e0,.35);
+const [X1,Y1,X2,Y2]=BOUNDS, mx=(X1+X2)/2, my=(Y1+Y2)/2;
+lamp.position.set(mx,-my,HI-.6); lamp.castShadow=true; lamp.shadow.mapSize.set(1024,1024); lamp.shadow.bias=-.002; lamp.shadow.radius=4;
+sunl.position.set(3,-2,6); scene.add(hemi,lamp,sunl);
+let fixed=null, moving=new T.Group(), sig='';
+scene.add(moving);
+function room() {
+  fixed=new T.Group(); scene.add(fixed); gl.shadowMap.autoUpdate=false; gl.shadowMap.needsUpdate=true;
+  const side=h=>mat(h,.95,0,{side:T.BackSide}), wall=side(WALL), floor=mat('#ffffff',ROOM==='Living room'?.25:.55,0,{side:T.BackSide,map:floorTex()});
+  const shell=put(fixed,new T.BoxGeometry(X2-X1,Y2-Y1,HI),[wall,wall,wall,wall,side('#efebe2'),floor],mx,my,HI/2);
+  shell.castShadow=false;
+  for (const q of BOXES) if (q[9]!=='flame') shape(fixed,q);
+  if (ROOM==='Living room') for (let i=0;i<3;i++) { const a=i*2.09; put(fixed,new T.BoxGeometry(1.1,.3,.04),mat('#5a3a26',.5),13.55+Math.cos(a)*.65,14.05+Math.sin(a)*.65,4.46).rotation.z=-a; }
+}
+Renderer.draw=()=>{
+  if (typeof Kit!=='undefined'&&Kit.mode) return;
+  if (!fixed) { room(); $('#view').width=$('#view').width; }
+  const extra=BOXES.filter(q=>q[9]==='flame'), add=(x1,y1,z1,x2,y2,z2,c)=>extra.push([x1,y1,z1,x2,y2,z2,c,' ','','']);
+  if (ROOM==='Kitchen') {
+    const j=S.jobs[0], from={fridge:[10,2.4],spice:[16.5,2.4],food:[15.5,2.4]};
+    if (j&&j.phase>=2) { const a=j.phase<3?from[ING[j.id][3]]:[13,4.3]; add(a[0]-.2,a[1]-.2,2.1,a[0]+.2,a[1]+.2,2.5,ING[j.id][4]); }
+    Object.keys(S.table).filter(i=>S.table[i]).forEach((i,n)=>add(11.2+n*.45,4.2,1.88,11.5+n*.45,4.6,2.1,ING[i][4]));
+    if (S.pot.placed) add(14.2,1.3,1.82,14.8,1.9,S.pot.pan?2.02:2.35,'#c8ccd0');
+  }
+  const sun=World.daylight(), on=S.lights[ROOM];
+  const next=[S.x,S.y,S.a,pitch,S.sit,on,sun.toFixed(1),innerWidth,innerHeight,JSON.stringify(extra)].join();
+  if (next===sig) return;
+  sig=next;
+  const now=JSON.stringify(extra);
+  if (now!==moving.userData.key) { moving.children.forEach(o=>{ o.geometry.dispose(); o.material.dispose(); }); moving.clear(); extra.forEach(q=>shape(moving,q)); moving.userData.key=now; }
+  hemi.intensity=on?.65:.2+sun*.45; lamp.intensity=on?.55:0; sunl.intensity=sun*.35;
+  gl.setSize(innerWidth,innerHeight,false);
+  cam.aspect=innerWidth/innerHeight; cam.fov=2*Math.atan(.8/cam.aspect)*180/Math.PI; cam.updateProjectionMatrix();
+  const f=Renderer.basis().f, z=Renderer.eye();
+  cam.position.set(S.x,-S.y,z); cam.lookAt(S.x+f[0],-(S.y+f[1]),z+f[2]);
+  gl.render(scene,cam);
+};
+})();
+</script>
+<script>
+(()=>{ // story: Case 1, the 2 PM doorbell
+const P=Math.PI, box=document.createElement('div'); box.id='story'; box.hidden=true; document.body.append(box);
+let scene=false, step=0, timer=null, ac=null, rang=false;
+const man={x:15.8,y:9.6,pose:null,smoke:0}; let doorOpen=false, gun=true;
+addEventListener('pointerdown',()=>{ try { ac=ac||new AudioContext(); ac.resume(); } catch (e) {} });
+function bell() {
+  if (!ac) return;
+  [[660,0],[520,.45]].forEach(([f,t])=>{ const o=ac.createOscillator(), g=ac.createGain(), at=ac.currentTime+t;
+    o.frequency.value=f; g.gain.setValueAtTime(.3,at); g.gain.exponentialRampToValueAtTime(.001,at+.8);
+    o.connect(g); g.connect(ac.destination); o.start(at); o.stop(at+.8); });
+}
+function voice(who,text) {
+  try { speechSynthesis.cancel(); const u=new SpeechSynthesisUtterance(text); u.lang='en-US'; u.pitch=who==='Partner'?.7:1.15; speechSynthesis.speak(u); } catch (e) {}
+}
+function actors() { // partner, door and gun are boxes the renderer redraws when they change
+  if (HERE!=='livingroom') return;
+  BOXES=BOXES.filter(q=>q[10]!=='story');
+  const add=(x1,y1,z1,x2,y2,z2,c,ch=' ',sym='')=>BOXES.push([x1,y1,z1,x2,y2,z2,c,ch,sym,'flame','story']);
+  if (doorOpen) { add(15,9,0,16.6,9.02,3.8,'#ffffff'); add(14.9,9,0,15.02,10.4,3.8,'#7a4a28'); }
+  else { add(15,9,0,16.6,9.08,3.8,'#5a3018'); add(16.25,9.08,1.8,16.4,9.16,1.95,'#d8b860','*'); }
+  if (gun) { add(9.35,13.7,1.43,9.8,14.3,1.55,'#1a1c20'); add(9.4,14.1,1.43,9.8,14.35,1.5,'#3a2418'); }
+  if (!man.pose) return;
+  const {x,y}=man, coat='#4a3a2c', skin='#c89474', pants='#202228', sit=man.pose==='sit', base=sit?.9:1.5;
+  if (sit) for (const d of [-.25,.25]) { add(x-.9,y+d-.15,.9,x,y+d+.15,1.2,pants,' ','C'); add(x-.95,y+d-.12,0,x-.72,y+d+.12,1,pants,'|'); }
+  else for (const d of [-.22,.22]) add(x-.13,y+d-.13,0,x+.13,y+d+.13,1.55,pants,'|');
+  add(x-.3,y-.5,base,x+.3,y+.5,base+1.3,coat,' ','C'); add(x-.31,y-.08,base+.4,x-.29,y+.08,base+1.25,'#e8e4da');
+  for (const d of [-.62,.62]) add(x-.16,y+d-.13,base+.25,x+.16,y+d+.13,base+1.2,coat,' ','C');
+  add(x-.28,y-.28,base+1.35,x+.28,y+.28,base+1.95,skin,' ','C');
+  add(x-.4,y-.4,base+1.85,x+.4,y+.4,base+1.95,'#2a2018'); add(x-.26,y-.26,base+1.95,x+.26,y+.26,base+2.25,'#2a2018',' ','C');
+  for (const d of [-.11,.11]) add(x-.3,y+d-.04,base+1.65,x-.28,y+d+.04,base+1.71,'#111111');
+  if (man.smoke) { add(x-.55,y+.05,base+1.45,x-.28,y+.09,base+1.49,'#f4f0e8'); add(x-.58,y+.04,base+1.44,x-.55,y+.1,base+1.5,'#ff6a20','*');
+    const t=performance.now()/900; for (let i=0;i<4;i++) { const h=(t+i/4)%1, s=.03+h*.07; add(x-.57-s,y+.07-s+h*.2,base+1.55+h*1.1,x-.57+s,y+.07+s+h*.2,base+1.55+h*1.1+s,'#c8c8c8'); } }
+}
+const cam=(x,y,a,p)=>()=>{ Object.assign(S,{x,y,a,sit:false}); pitch=p; };
+const DOOR=cam(15.8,12.2,-P/2,-.08), SOFA=cam(13,12.9,0,-.3), GUN=cam(11.3,14,P,-.65);
+const SCRIPT=[ // speaker, line, what happens
+  ['You','My partner, as usual.',DOOR],
+  ['','You open the door.',()=>{ doorOpen=true; man.pose='stand'; man.x=15.8; man.y=9.5; SFX.door(); }],
+  ['Partner','We have a case.'],
+  ['','He walks in and sits on your couch.',()=>{ cam(13,11.4,.35,-.2)(); walk([16.1,12.9],()=>{ man.pose='sit'; doorOpen=false; }); }],
+  ['','He lights a cigarette.',()=>{ SOFA(); SFX.lighter(); man.smoke=1; man.pose='sit'; man.x=16.1; man.y=12.9; doorOpen=false; }],
+  ['You','Hey, you are in my house.'],
+  ['Partner','So, the case involves ten victims at the adoption house.'],
+  ['You','What?!'],
+  ['Partner','Yeah, I just heard it right now, so I came here to remind you that we need to investigate it right now.'],
+  ['You','Okay, let me grab my gun first.'],
+  ['Partner','Sure, detective.'],
+  ['','You grab your gun.',()=>{ GUN(); SFX.gun(); setTimeout(()=>{ gun=false; },900); }],
+  ['','You both stand at the doorway.',()=>{ DOOR(); doorOpen=true; man.pose='stand'; man.smoke=0; man.x=15.5; man.y=10; }]];
+let walking=null;
+function walk(to,done) {
+  clearInterval(walking); const from=[man.x,man.y]; let p=0;
+  walking=setInterval(()=>{ p=Math.min(1,p+.04); man.x=from[0]+(to[0]-from[0])*p; man.y=from[1]+(to[1]-from[1])*p; if (Math.round(p*25)%5===0) SFX.step(); if (p===1) { clearInterval(walking); done(); } },100);
+}
+function show(i) {
+  clearTimeout(timer); clearInterval(walking); step=i;
+  if (i>=SCRIPT.length) return finish();
+  const [who,text,act]=SCRIPT[i]; if (act) act();
+  box.innerHTML=`<p>${who?`<b>${who}:</b> `:''}<span></span></p><button>Next ▶</button><button>Skip scene</button>`;
+  box.querySelector('span').textContent=text;
+  const [next,skip]=box.querySelectorAll('button'); next.onclick=()=>show(step+1); skip.onclick=()=>{ for (let k=step+1;k<SCRIPT.length;k++) SCRIPT[k][2]?.(); finish(); };
+  if (who) voice(who,text);
+  timer=setTimeout(()=>show(step+1),3000+text.length*70);
+}
+function finish() {
+  clearTimeout(timer); clearInterval(walking); try { speechSynthesis.cancel(); } catch (e) {}
+  scene=false; S.story='done'; gun=false; doorOpen=true; man.pose='stand'; man.smoke=0; man.x=15.5; man.y=10; DOOR();
+  document.body.classList.remove('scene');
+  box.innerHTML='<p><b>Case 1: The Adoption House</b><br>To be continued</p><button>Continue</button>';
+  box.querySelector('button').onclick=()=>{ box.hidden=true; };
+}
+function begin() {
+  scene=true; S.speed=1; $('#panel').hidden=true; if (typeof Kit!=='undefined') Kit.close();
+  document.body.classList.add('scene'); DOOR(); show(0);
+}
+const move=Game.move.bind(Game); Game.move=dt=>{ if (!scene) move(dt); };
+const hud=UI.hud.bind(UI);
+UI.hud=()=>{ hud(); const h=$('#hud'); h.textContent=h.textContent.replace(/(\d\d):(\d\d)/,(m,a,b)=>`${a%12||12}:${b} ${a<12?'AM':'PM'}`); };
+setInterval(()=>{
+  if (!S.story) { S.story='waiting'; S.time=13*3600+59*60+30; rang=false; gun=true; doorOpen=false; man.pose=null; box.hidden=true; }
+  if (S.story==='waiting'&&S.time%86400>=14*3600) S.story='rang';
+  if (S.story==='done'&&!scene) { gun=false; man.pose=man.pose||'stand'; if (man.x===15.8&&!doorOpen) { man.x=15.5; man.y=10; doorOpen=true; } }
+  if (S.story==='rang'&&!scene&&!rang&&!paused) {
+    rang=true; bell(); navigator.vibrate?.([200,100,200]); box.hidden=false;
+    box.innerHTML='<p><b>🔔 Ding dong!</b> Someone is at the front door.</p><button>Answer the door</button>';
+    box.querySelector('button').onclick=()=>{ bell(); if (HERE==='livingroom') begin(); else { keep(SPAWNS.livingroom); location.href='livingroom.html'; } };
+  }
+  actors();
+},100);
+})();
+</script>
+<script>
+const SFX=(()=>{ // all sounds are generated in code, no audio files
+  let ac=null;
+  addEventListener('pointerdown',()=>{ try { ac=ac||new AudioContext(); ac.resume(); } catch (e) {} });
+  function noise(dur,freq,vol,delay=0,type='bandpass') {
+    if (!ac) return;
+    const n=Math.ceil(ac.sampleRate*dur), buf=ac.createBuffer(1,n,ac.sampleRate), d=buf.getChannelData(0);
+    for (let i=0;i<n;i++) d[i]=(Math.random()*2-1)*(1-i/n)**2;
+    const s=ac.createBufferSource(), f=ac.createBiquadFilter(), g=ac.createGain();
+    s.buffer=buf; f.type=type; f.frequency.value=freq; g.gain.value=vol; s.connect(f); f.connect(g); g.connect(ac.destination); s.start(ac.currentTime+delay);
+  }
+  return {
+    step:()=>noise(.12,220,.5,0,'lowpass'),
+    door:()=>{ noise(.7,700,.25); noise(.15,150,.8,.65,'lowpass'); },
+    lighter:()=>{ noise(.05,4000,.6); noise(.05,3500,.6,.18); noise(.8,900,.15,.25); },
+    gun:()=>{ noise(.06,2500,.6); noise(.08,1400,.6,.2); },
+    chop:()=>{ for (const t of [0,.4,.8]) noise(.09,900,.8,t); },
+    shake:()=>{ noise(.3,1800,.4); noise(.2,2600,.3,.15); },
+    sizzle:v=>noise(.45,5200,v,0,'highpass')
+  };
+})();
+setInterval(()=>{ if (!paused&&Math.hypot(joy.x,joy.y)>.25&&$('#panel').hidden&&!document.body.classList.contains('scene')) SFX.step(); },430);
+if (typeof Kit!=='undefined') {
+  const cut=Kit.cut, shake=Kit.shake;
+  Kit.cut=function() { const was=this.busy; cut.call(this); if (!was&&this.busy) SFX.chop(); };
+  Kit.shake=function() { shake.call(this); SFX.shake(); };
+}
+if (HERE==='kitchen') setInterval(()=>{ const p=S.pot; if (!paused&&p.on&&p.placed&&p.T>80) SFX.sizzle(.04+p.heat*.008); },400);
+</script>
+<script>
+(()=>{ // swipe-to-look: any finger that starts on the right half of the screen
+let id=null,x=0,y=0;
+const opt={passive:false,capture:true};
+addEventListener('touchstart',e=>{ for (const t of e.changedTouches) if (id===null&&t.clientX>=innerWidth/2&&!t.target.closest?.('button,input,#panel,#pause,#kit,#story,#say,#stick,#nav')) { id=t.identifier; x=t.clientX; y=t.clientY; } },opt);
+addEventListener('touchmove',e=>{ for (const t of e.changedTouches) if (t.identifier===id) { e.preventDefault(); const dx=t.clientX-x, dy=t.clientY-y; x=t.clientX; y=t.clientY; if (!paused&&$('#panel').hidden) { S.a+=dx*.006; pitch=Math.max(-1.45,Math.min(1.45,pitch-dy*.006)); } } },opt);
+const end=e=>{ for (const t of e.changedTouches) if (t.identifier===id) id=null; };
+addEventListener('touchend',end,opt); addEventListener('touchcancel',end,opt);
+})();
+</script>
+</body>
+</html>
